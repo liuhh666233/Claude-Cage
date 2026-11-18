@@ -45,6 +45,8 @@ func probeExitIP(ctx context.Context, e *Egress) (string, error) {
 	for _, service := range []struct{ id, name, endpoint string }{
 		{"icanhazip", "主检测服务", "https://ipv4.icanhazip.com/"},
 		{"ipify", "备用检测服务", "https://api.ipify.org/"},
+		{"ifconfig", "补充检测服务", "https://ifconfig.me/ip"},
+		{"amazon", "补充检测服务 2", "https://checkip.amazonaws.com/"},
 	} {
 		started := time.Now()
 		ip, err := queryExitIP(ctx, client, service.endpoint)

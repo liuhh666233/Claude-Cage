@@ -47,11 +47,11 @@ func TestExitProbeClassifiesProxyTimeout(t *testing.T) {
 	}()
 	cfg := DefaultConfig()
 	cfg.ProxyURL = "http://" + listener.Addr().String()
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	ip, err := ProbeExitIP(ctx, cfg)
-	if ip != "" || !errors.Is(err, context.DeadlineExceeded) || connections.Load() != 2 {
-		t.Fatalf("two timed-out proxy probes = %q, %v, connections=%d", ip, err, connections.Load())
+	if ip != "" || !errors.Is(err, context.DeadlineExceeded) || connections.Load() != 4 {
+		t.Fatalf("all timed-out proxy probes = %q, %v, connections=%d", ip, err, connections.Load())
 	}
 }
 
@@ -125,7 +125,7 @@ func TestExitProbeUsesIPv4ServiceThroughProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"ipv4.icanhazip.com", "api.ipify.org"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"ipv4.icanhazip.com", "api.ipify.org", "ifconfig.me", "checkip.amazonaws.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	certificate, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +142,8 @@ func TestExitProbeUsesIPv4ServiceThroughProxy(t *testing.T) {
 			{"public-ipv4", "8.8.8.8\n", "8.8.8.8", 200},
 			{"fallback-after-unavailable", "8.8.8.8\n", "8.8.8.8", 503},
 			{"fallback-after-invalid", "8.8.8.8\n", "8.8.8.8", 200},
+			{"fallback-to-ifconfig", "8.8.8.8\n", "8.8.8.8", 200},
+			{"fallback-to-amazon", "8.8.8.8\n", "8.8.8.8", 200},
 			{"whitespace", " \r\n1.1.1.1\r\n", "1.1.1.1", 200},
 			{"ipv6", "2606:4700:4700::1111\n", "", 200},
 			{"mapped-ipv4", "::ffff:8.8.8.8", "", 200},
@@ -161,18 +163,38 @@ func TestExitProbeUsesIPv4ServiceThroughProxy(t *testing.T) {
 				var requests atomic.Int32
 				upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 					requests.Add(1)
-					if (request.Host != "ipv4.icanhazip.com" && request.Host != "api.ipify.org") || request.URL.RequestURI() != "/" || request.Method != "GET" || request.Header.Get("User-Agent") != "Go-http-client/1.1" || request.Header.Get("Cookie") != "" || request.Header.Get("Authorization") != "" || request.Header.Get("Proxy-Authorization") != "" {
+					expectedPath := "/"
+					if request.Host == "ifconfig.me" {
+						expectedPath = "/ip"
+					}
+					allowedHost := request.Host == "ipv4.icanhazip.com" || request.Host == "api.ipify.org" || request.Host == "ifconfig.me" || request.Host == "checkip.amazonaws.com"
+					if !allowedHost || request.URL.RequestURI() != expectedPath || request.Method != "GET" || request.Header.Get("User-Agent") != "Go-http-client/1.1" || request.Header.Get("Cookie") != "" || request.Header.Get("Authorization") != "" || request.Header.Get("Proxy-Authorization") != "" {
 						t.Error("probe request changed destination or forwarded guest/proxy data")
 					}
-					if request.Host == "api.ipify.org" {
-						if strings.HasPrefix(tc.name, "fallback-") {
+					switch request.Host {
+					case "api.ipify.org":
+						if tc.name == "fallback-after-unavailable" || tc.name == "fallback-after-invalid" {
 							_, _ = io.WriteString(w, tc.body)
 							return
 						}
 						_, _ = io.WriteString(w, `{"ip":"2606:4700:4700::1111"}`)
 						return
+					case "ifconfig.me":
+						if tc.name == "fallback-to-ifconfig" {
+							_, _ = io.WriteString(w, tc.body)
+							return
+						}
+						_, _ = io.WriteString(w, "192.168.1.1")
+						return
+					case "checkip.amazonaws.com":
+						if tc.name == "fallback-to-amazon" {
+							_, _ = io.WriteString(w, tc.body)
+							return
+						}
+						_, _ = io.WriteString(w, "192.168.1.1")
+						return
 					}
-					if tc.name == "fallback-after-invalid" {
+					if tc.name == "fallback-after-invalid" || tc.name == "fallback-to-ifconfig" || tc.name == "fallback-to-amazon" {
 						_, _ = io.WriteString(w, "192.168.1.1")
 						return
 					}
@@ -196,7 +218,14 @@ func TestExitProbeUsesIPv4ServiceThroughProxy(t *testing.T) {
 					t.Fatalf("real probe entry failed: %v\n%s", err, output)
 				}
 				wantRequests := int32(2)
-				if tc.want == "" || strings.HasPrefix(tc.name, "fallback-") {
+				switch {
+				case tc.want == "":
+					wantRequests = 8
+				case tc.name == "fallback-to-amazon":
+					wantRequests = 8
+				case tc.name == "fallback-to-ifconfig":
+					wantRequests = 6
+				case strings.HasPrefix(tc.name, "fallback-"):
 					wantRequests = 4
 				}
 				if connects.Load() != wantRequests || requests.Load() != wantRequests {
@@ -218,7 +247,7 @@ func TestExitProbeProxyRejectionDoesNotFallbackOrLeakResponse(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ProxyURL = proxy.URL
 	ip, err := ProbeExitIP(context.Background(), cfg)
-	if err == nil || ip != "" || requests.Load() != 2 || strings.Contains(err.Error(), "private-proxy-response") {
+	if err == nil || ip != "" || requests.Load() != 4 || strings.Contains(err.Error(), "private-proxy-response") {
 		t.Fatalf("proxy rejection escaped the configured route or leaked its response: IP=%q error=%v requests=%d", ip, err, requests.Load())
 	}
 }
@@ -328,7 +357,9 @@ func exitProbeProxy(t *testing.T, scheme, upstream string) (string, *atomic.Int3
 					target = net.JoinHostPort(string(host), fmt.Sprint(binary.BigEndian.Uint16(header[:2])))
 					_, _ = connection.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 80})
 				}
-				if target != "ipv4.icanhazip.com:443" && target != "api.ipify.org:443" {
+				switch target {
+				case "ipv4.icanhazip.com:443", "api.ipify.org:443", "ifconfig.me:443", "checkip.amazonaws.com:443":
+				default:
 					t.Error("probe followed a redirect or changed destination")
 					return
 				}
