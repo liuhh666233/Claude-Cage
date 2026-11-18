@@ -24,9 +24,21 @@ func processExists(pid int) bool {
 }
 func terminateLegacy(pid int) error  { return syscall.Kill(pid, syscall.SIGTERM) }
 func detachController(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} }
-func sshExecutable() string          { return "/usr/bin/ssh" }
+// NixOS keeps ssh outside /usr/bin; fall back to PATH before the fixed store path.
+func sshExecutable() string {
+	if st, err := os.Stat("/usr/bin/ssh"); err == nil && !st.IsDir() {
+		return "/usr/bin/ssh"
+	}
+	if path, err := exec.LookPath("ssh"); err == nil {
+		return path
+	}
+	if st, err := os.Stat("/run/current-system/sw/bin/ssh"); err == nil && !st.IsDir() {
+		return "/run/current-system/sw/bin/ssh"
+	}
+	return "/usr/bin/ssh"
+}
 func sshEnvironment() []string {
-	return []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=xterm-256color"}
+	return []string{"PATH=/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=xterm-256color"}
 }
 func defaultKeyboard() string {
 	if runtime.GOOS == "darwin" {
