@@ -5,6 +5,7 @@ package workbench
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"runtime"
 	"syscall"
 )
@@ -26,9 +27,20 @@ func detachedProcessAttributes(bool, windowVisibility) *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setsid: true}
 }
 func breakawayRefused(error) bool { return false }
-func sshExecutable() string       { return "/usr/bin/ssh" }
+func sshExecutable() string {
+	if st, err := os.Stat("/usr/bin/ssh"); err == nil && !st.IsDir() {
+		return "/usr/bin/ssh"
+	}
+	if path, err := exec.LookPath("ssh"); err == nil {
+		return path
+	}
+	if st, err := os.Stat("/run/current-system/sw/bin/ssh"); err == nil && !st.IsDir() {
+		return "/run/current-system/sw/bin/ssh"
+	}
+	return "/usr/bin/ssh"
+}
 func sshEnvironment() []string {
-	return []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=xterm-256color"}
+	return []string{"PATH=/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C", "LC_ALL=C", "TERM=xterm-256color"}
 }
 func defaultKeyboard() string {
 	if runtime.GOOS == "darwin" {
